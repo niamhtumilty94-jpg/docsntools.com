@@ -1,0 +1,62 @@
+name: Deploy to Cloudflare
+
+# Nothing in this repository deployed it: there were no workflows, and
+# Search Console showed no build ever ran against main. Commits landed and the
+# live site kept serving an older build. This closes that loop - every push to
+# main builds and deploys.
+#
+# Requires two repository secrets (Settings > Secrets and variables > Actions):
+#   CLOUDFLARE_API_TOKEN   - a token with the "Edit Cloudflare Workers" template
+#   CLOUDFLARE_ACCOUNT_ID  - from the Cloudflare dashboard URL or Workers overview
+# Without them the job fails at the deploy step; the build steps still run.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # lets you redeploy without a commit
+
+# Never let two deploys race; a superseded run is cancelled.
+concurrency:
+  group: deploy-main
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      # Type-check gates the deploy. Lint is deliberately not a gate here:
+      # eslint on the whole project is memory-hungry and an out-of-memory
+      # crash in the runner would block deploys for a reason unrelated to the
+      # code. Run `npm run lint` locally.
+      - name: Type-check
+        run: npx tsc --noEmit
+
+      - name: Build
+        run: npm run build
+        env:
+          # Canonical origin. Must match the Search Console property and the
+          # host the sitemap is submitted on, or canonicals split across two
+          # variants of the site.
+          VITE_SITE_URL: https://docsntools.com
+          # VITE_GA4_MEASUREMENT_ID is deliberately NOT set. The ID is
+          # committed as the default in src/lib/analytics.ts, and passing an
+          # unset variable here would resolve to "" and silently disable GA4.
+
+      - name: Deploy
+        uses: cloudflare/wrangler-action@v3
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          command: deploy
